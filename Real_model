@@ -1,0 +1,160 @@
+# train_model.py
+import pandas as pd
+import numpy as np
+from pathlib import Path
+import joblib
+import json
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, roc_auc_score, precision_score, recall_score
+from xgboost import XGBClassifier
+
+DATA_PATH = "Data_Gen.csv"
+OUT_DIR = Path(".")
+PIPELINE_FN = OUT_DIR / "model_pipeline.pkl"
+LOGISTIC_FN = OUT_DIR / "pipline_logistic.joblib"   
+XGB_FN = OUT_DIR / "pipline_xgb.joblib"             
+META_FN = OUT_DIR / "model_meta.json"
+SHAP_BG_FN = OUT_DIR / "shap_background.npy"
+
+# 1. Load data
+df = pd.read_csv(DATA_PATH)
+
+# 2. Drop identifiers & target from feature set
+drop_cols = []
+for c in df.columns:
+    if c.strip().upper() == "CUSTOMER_NO":
+        drop_cols.append(c)
+target_col = None
+# find Has_loan_overdue column (case-insensitive)
+for c in df.columns:
+    if c.strip().lower() == "has_loan_overdue".lower() or c.strip().lower() == "has_loan_overdue".lower():
+        target_col = c
+        break
+if target_col is None:
+    # try other case variants
+    for c in df.columns:
+        if "has" in c.lower() and "overdue" in c.lower():
+            target_col = c
+            break
+
+if target_col is None:
+    raise ValueError("Could not find target column 'Has_loan_overdue' in dataset columns: " + ", ".join(df.columns))
+
+if drop_cols:
+    df = df.drop(columns=drop_cols)
+
+# 3. Separate X / y and remove target from inputs
+leakcols = [CUSTOMER_NO for CUSTOMER_NO in df.columns if CUSTOMER_NO.strip().upper() == "CUSTOMER_NO"]
+y = df[target_col].copy()
+X = df.drop(columns=[target_col] + leakcols).copy()
+
+# 4. Detect categorical vs numeric
+cat_cols = []
+num_cols = []
+for col in X.columns:
+    if X[col].dtype == "object" or X[col].nunique() <= 12:
+        cat_cols.append(col)
+    else:
+        num_cols.append(col)
+
+# 5. Build preprocessing pipeline
+numeric_transformer = Pipeline(steps=[
+    ("scaler", StandardScaler())
+])
+categorical_transformer = Pipeline(steps=[
+    ("ohe", OneHotEncoder(handle_unknown="ignore", sparse_output=False))
+])
+
+preprocessor = ColumnTransformer(
+    transformers=[
+        ("num", numeric_transformer, num_cols),
+        ("cat", categorical_transformer, cat_cols)
+    ],
+    remainder="drop"
+)
+
+full_pipeline = Pipeline(steps=[
+    ("preproc", preprocessor)
+])
+
+# 6. Train/test split
+X_train, X_test, y_train, y_test = train_test_split(X, y, stratify=y, test_size=0.2, random_state=42)
+
+# Fit pipeline on training data and transform
+full_pipeline.fit(X_train)
+
+X_train_trans = full_pipeline.transform(X_train)
+X_test_trans = full_pipeline.transform(X_test)
+
+# 7. Train Logistic Regression
+log_clf = LogisticRegression(max_iter=1000, class_weight="balanced", random_state=42)
+log_clf.fit(X_train_trans, y_train)
+
+# 8. Train XGBoost (use reasonable defaults)
+xgb_clf = XGBClassifier(use_label_encoder=False, eval_metric="logloss", random_state=42)
+xgb_clf.fit(X_train_trans, y_train)
+
+# 9. Evaluate both
+def eval_model(model, Xt, yt):
+    ypred = model.predict(Xt)
+    proba = model.predict_proba(Xt)[:, 1] if hasattr(model, "predict_proba") else None
+    acc = accuracy_score(yt, ypred)
+    prec = precision_score(yt, ypred, zero_division=0)
+    rec = recall_score(yt, ypred, zero_division=0)
+    auc = roc_auc_score(yt, proba) if proba is not None else None
+    return {"accuracy": float(acc), "precision": float(prec), "recall": float(rec), "auc": float(auc) if auc is not None else None}
+
+metrics_log = eval_model(log_clf, X_test_trans, y_test)
+metrics_xgb = eval_model(xgb_clf, X_test_trans, y_test)
+
+# 10. Save artifacts (pipeline and models)
+joblib.dump(full_pipeline, PIPELINE_FN)
+joblib.dump(log_clf, LOGISTIC_FN)
+joblib.dump(xgb_clf, XGB_FN)
+
+# 11. Build model_meta.json
+# gather categories for categorical columns
+categories = {}
+for c in cat_cols:
+    vals = X[c].dropna().unique().tolist()
+    # convert numpy types to python native
+    categories[c] = [str(v) for v in sorted(vals, key=lambda x: str(x))]
+
+feature_types = {}
+for c in X.columns:
+    feature_types[c] = "categorical" if c in cat_cols else "numeric"
+
+model_meta = {
+    "feature_names": list(X.columns),
+    "feature_types": feature_types,
+    "categories": categories,
+    "metrics": {
+        "Logistic Regression": metrics_log,
+        "XGBoost": metrics_xgb
+    }
+}
+
+with open(META_FN, "w", encoding="utf-8") as f:
+    json.dump(model_meta, f, indent=4)
+
+# 12. Save a SHAP background (a small sample of transformed X_train) for better explainability in the app
+n_bg = min(200, X_train_trans.shape[0])
+# if transform returns numpy
+if isinstance(X_train_trans, np.ndarray):
+    bg = X_train_trans[np.random.choice(X_train_trans.shape[0], n_bg, replace=False)]
+else:
+    # convert to array
+    bg = np.asarray(X_train_trans)[:n_bg]
+
+np.save(SHAP_BG_FN, bg)
+
+print("Saved pipeline:", PIPELINE_FN)
+print("Saved logistic model:", LOGISTIC_FN)
+print("Saved xgb model:", XGB_FN)
+print("Saved meta:", META_FN)
+print("Saved shap background:", SHAP_BG_FN)
+

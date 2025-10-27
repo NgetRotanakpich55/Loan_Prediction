@@ -1,0 +1,103 @@
+{
+    "feature_names": [
+        "sex",
+        "age",
+        "marital_status",
+        "property_type",
+        "address_line",
+        "Employment_type",
+        "loan_type",
+        "Total_Income",
+        "amount_disbursed",
+        "CASA_balance",
+        "TD_balance",
+        "OD_balance"
+    ],
+    "feature_types": {
+        "sex": "categorical",
+        "age": "numeric",
+        "marital_status": "categorical",
+        "property_type": "categorical",
+        "address_line": "categorical",
+        "Employment_type": "categorical",
+        "loan_type": "categorical",
+        "Total_Income": "numeric",
+        "amount_disbursed": "numeric",
+        "CASA_balance": "numeric",
+        "TD_balance": "numeric",
+        "OD_balance": "numeric"
+    },
+    "categories": {
+        "sex": [
+            "F",
+            "M"
+        ],
+        "marital_status": [
+            "Divorced",
+            "Married",
+            "Single",
+            "Widowed"
+        ],
+        "property_type": [
+            "Commercial_Property",
+            "Land",
+            "Primary_Residence",
+            "Secondary_Residence",
+            "Vehical"
+        ],
+        "address_line": [
+            "Banteay Meanchey",
+            "Battambang",
+            "Kampong Cham",
+            "Kampong Chhnang",
+            "Kampong Speu",
+            "Kampong Thom",
+            "Kampot",
+            "Kandal",
+            "Kep",
+            "Koh Kong",
+            "Kracheh",
+            "Mondulkiri",
+            "Oddar Meanchey",
+            "Pailin",
+            "Phnom Penh",
+            "Preah Sihanouk",
+            "Preah Vihear",
+            "Prey Veng",
+            "Pursat",
+            "Ratanakiri",
+            "Siem Reap",
+            "Stung Treng",
+            "Svay Rieng",
+            "Takeo",
+            "Tbong Khmum"
+        ],
+        "Employment_type": [
+            "Business",
+            "Working"
+        ],
+        "loan_type": [
+            "BUSINESS_LOAN",
+            "MICRO_LOANS",
+            "MORTGAGE_LOAN",
+            "PERSONAL_LOAN",
+            "REVOLVING_CREDIT",
+            "SME_LOAN",
+            "SME_REVOLVING_CREDIT"
+        ]
+    },
+    "metrics": {
+        "Logistic Regression": {
+            "accuracy": 0.8176,
+            "precision": 0.7920191246781905,
+            "recall": 0.8614,
+            "auc": 0.8948092000000001
+        },
+        "XGBoost": {
+            "accuracy": 0.9778,
+            "precision": 0.9783740488586303,
+            "recall": 0.9772,
+            "auc": 0.99832568
+        }
+    }
+}

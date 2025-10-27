@@ -1,0 +1,194 @@
+import numpy as np
+import pandas as pd
+
+SEED = 42
+N = 50000
+OUTFILE = "Data_Gen.csv"
+np.random.seed(SEED)
+
+# --- Categories (fixed)
+SEX = ["M", "F"]
+MARITAL = ["Single", "Married", "Divorced", "Widowed"]
+PROPERTY = ["Primary_Residence", "Vehical", "Secondary_Residence", "Commercial_Property", "Land"]
+PROVINCES = [
+    "Phnom Penh", "Siem Reap", "Battambang", "Kandal", "Preah Sihanouk",
+    "Kampong Cham", "Prey Veng", "Takeo", "Kampot", "Kampong Thom",
+    "Svay Rieng", "Banteay Meanchey", "Kampong Speu", "Pursat", "Oddar Meanchey",
+    "Kampong Chhnang", "Pailin", "Stung Treng", "Preah Vihear", "Ratanakiri", "Kep", "Koh Kong", "Kracheh", "Mondulkiri", "Oddar Meanchey", "Tbong Khmum"
+]
+EMPLOYMENT = ["Working", "Business"]
+LOAN_TYPES = ["MORTGAGE_LOAN", "SME_LOAN", "PERSONAL_LOAN", "REVOLVING_CREDIT",
+              "SME_REVOLVING_CREDIT", "BUSINESS_LOAN", "MICRO_LOANS"]
+
+# --- Helpers
+def signed_log1p(x):
+    """
+    sign(x) * log1p(abs(x))
+    Safely handles x <= 0, x==0 -> 0
+    """
+    return np.sign(x) * np.log1p(np.abs(x))
+
+def sample_income(n):
+    # monthly income USD (lognormal) -- anchor median ~1200 USD for bank customers
+    mu = np.log(1200.0) - 0.5 * 0.9**2
+    sigma = 0.9
+    s = np.random.lognormal(mean=mu, sigma=sigma, size=n)
+    return np.clip(s, 200.0, 200_000.0)
+
+def product_multiplier(loan_types):
+    mapping = {
+        'MORTGAGE_LOAN': 30.0,
+        'SME_LOAN': 12.0,
+        'PERSONAL_LOAN': 2.5,
+        'REVOLVING_CREDIT': 1.5,
+        'SME_REVOLVING_CREDIT': 3.0,
+        'BUSINESS_LOAN': 10.0,
+        'MICRO_LOANS': 1.2
+    }
+    return np.array([mapping.get(p, 3.0) for p in loan_types])
+
+# ---------------- Generate base population ----------------
+sex = np.random.choice(SEX, size=N, p=[0.51, 0.49])
+marital_status = np.random.choice(MARITAL, size=N, p=[0.35, 0.52, 0.08, 0.05])
+property_type = np.random.choice(PROPERTY, size=N, p=[0.45, 0.25, 0.15, 0.10, 0.05])
+address_line = np.random.choice(PROVINCES, size=N)
+employment_type = np.random.choice(EMPLOYMENT, size=N, p=[0.68, 0.32])
+loan_type = np.random.choice(LOAN_TYPES, size=N, p=[0.28, 0.18, 0.18, 0.10, 0.08, 0.12, 0.06])
+
+# age distribution
+mix = np.random.rand(N)
+age = np.where(mix < 0.7, np.random.normal(40, 9, size=N), np.random.normal(28,5,size=N))
+age = np.clip(age, 18, 80).astype(int)
+
+# income
+income = sample_income(N)  # monthly USD
+
+# --- amount_disbursed (loan principal): correlate with income and product, realistic spread
+mults = product_multiplier(loan_type)
+amount_disbursed = income * mults * np.random.uniform(0.4, 1.2, size=N)
+amount_disbursed = np.round(amount_disbursed, 2)
+
+# --- TD_balance (time deposit): correlated with income but >= 0 only
+has_td = np.random.rand(N) < 0.40
+td_base = income * np.random.uniform(0.5, 10.0, size=N)  # if present
+TD_balance = np.where(has_td, td_base * np.random.uniform(0.5, 1.5, size=N), 0.0)
+# Add some noise but ensure TD never negative:
+TD_balance = np.round(TD_balance + np.random.normal(0, 50.0, size=N), 2)
+TD_balance = np.where(TD_balance < 0.0, 0.0, TD_balance)   # <-- ensure non-negative
+TD_balance = np.where(np.abs(TD_balance) < 1e-6, 0.0, TD_balance)
+
+# --- CASA_balance (current & savings): can be negative (overdrawn), or zero
+saver_factor = np.random.uniform(0.0, 6.0, size=N)
+CASA_balance = income * saver_factor + np.random.normal(loc=0.0, scale=200.0, size=N)
+neg_mask = np.random.rand(N) < 0.08  # 8% have negative CASA (overdrawn)
+CASA_balance[neg_mask] = CASA_balance[neg_mask] - np.random.uniform(100.0, 5000.0, size=neg_mask.sum())
+CASA_balance = np.round(CASA_balance, 2)
+CASA_balance = np.where(np.abs(CASA_balance) < 1e-6, 0.0, CASA_balance)
+
+# --- OD_balance (overdraft usage): can be negative, zero, or positive
+od_base = (amount_disbursed * np.random.uniform(0.0, 0.6, size=N)) + (income * np.random.exponential(scale=0.7, size=N))
+has_od = np.random.rand(N) < 0.45
+OD_balance = np.where(has_od, od_base * np.random.uniform(0.0, 1.2, size=N), 0.0)
+neg_od_mask = np.random.rand(N) < 0.02
+OD_balance[neg_od_mask] = -np.random.uniform(10.0, 1000.0, size=neg_od_mask.sum())
+OD_balance = np.round(np.clip(OD_balance, -50000.0, amount_disbursed * 2.0 + 50000.0), 2)
+
+# ---------------- Risk function (handles negatives; TD non-negative) ----------------
+# Transform numerics: signed log for values that can be negative; regular log1p for TD (>=0)
+la = signed_log1p(amount_disbursed)   # amount_disbursed always >= 0 but using signed is safe
+lod = signed_log1p(OD_balance)
+lincome = signed_log1p(income)
+ltd = np.log1p(TD_balance)            # TD non-negative -> use plain log1p
+lcasa = signed_log1p(CASA_balance)
+
+# categorical contribution weights (tunable)
+sex_weights = {'M': 0.15, 'F': -0.08}
+employment_weights = {'Working': -0.15, 'Business': 0.32}
+marital_weights = {'Married': -0.18, 'Single': 0.06, 'Divorced': 0.12, 'Widowed': 0.08}
+property_weights = {'Primary_Residence': -0.28, 'Vehical': 0.20, 'Secondary_Residence': -0.05, 'Commercial_Property': 0.05, 'Land': 0.18}
+province_weights = {p: (-0.10 if p in ["Phnom Penh", "Siem Reap"] else 0.06) for p in PROVINCES}
+loan_type_weights = {
+    'PERSONAL_LOAN': 0.8,
+    'REVOLVING_CREDIT': 0.7,
+    'SME_LOAN': 0.28,
+    'SME_REVOLVING_CREDIT': 0.42,
+    'BUSINESS_LOAN': 0.32,
+    'MICRO_LOANS': 0.45,
+    'MORTGAGE_LOAN': -0.35
+}
+
+# compute categorical contributions arrays
+sex_contrib = np.array([sex_weights[s] for s in sex])
+employment_contrib = np.array([employment_weights[e] for e in employment_type])
+marital_contrib = np.array([marital_weights[m] for m in marital_status])
+property_contrib = np.array([property_weights[p] for p in property_type])
+province_contrib = np.array([province_weights[pr] for pr in address_line])
+loan_contrib = np.array([loan_type_weights[lt] for lt in loan_type])
+
+# age nonlinear: young (<25) and elderly (>65) higher risk
+age_contrib = np.where(age < 25, 0.14, np.where(age > 65, 0.20, -0.05 + 0.003*(age - 40)))
+
+# linear combination - numeric drivers dominate but categorical contribute meaningfully
+linear_score = (
+    1.05 * la +          # amount_disbursed increases risk
+    -0.45 * lod +         # OD usage increases risk
+    -0.7 * lincome +     # higher income reduces risk
+    -0.6 * lcasa +       # larger (positive) CASA reduces risk; negative CASA increases risk via signed log
+    -0.5 * ltd +         # higher TD reduces risk (TD >=0)
+    0.95 * loan_contrib + 
+    sex_contrib +
+    employment_contrib +
+    marital_contrib +
+    property_contrib +
+    province_contrib +
+    age_contrib
+)
+# logistic mapping to [0,1]
+risk_score = 1.0 / (1.0 + np.exp(-linear_score / 4.0))
+
+# Balance classes at median
+threshold = np.quantile(risk_score, 0.5)
+Has_loan_overdue = (risk_score >= threshold).astype(int)
+
+# ---------------- Assemble output DataFrame ----------------
+df = pd.DataFrame({
+    "CUSTOMER_NO": [f"CMG{100000 + i}" for i in range(N)],
+    "sex": sex,
+    "age": age,
+    "marital_status": marital_status,
+    "property_type": property_type,
+    "address_line": address_line,
+    "Employment_type": employment_type,
+    "loan_type": loan_type,
+    "Total_Income": np.round(income, 2),
+    "amount_disbursed": np.round(amount_disbursed, 2),
+    "CASA_balance": np.round(CASA_balance, 2),
+    "TD_balance": np.round(TD_balance, 2),
+    "OD_balance": np.round(OD_balance, 2),
+    "Has_loan_overdue": Has_loan_overdue
+})
+
+# enforce column order exactly
+cols = [
+    "CUSTOMER_NO", "sex", "age", "marital_status", "property_type", "address_line",
+    "Employment_type", "loan_type", "Total_Income", "amount_disbursed", "CASA_balance",
+    "TD_balance", "OD_balance", "Has_loan_overdue"
+]
+df = df[cols]
+
+# Save and print summary
+df.to_csv(OUTFILE, index=False)
+print("Saved:", OUTFILE)
+# print("Rows:", len(df))
+# print("Has_loan_overdue distribution:", df['Has_loan_overdue'].value_counts(normalize=False).to_dict())
+# print("Positive ratio:", df['Has_loan_overdue'].mean())
+# print("\nNumeric correlations with label (approx):")
+# print(df[["Total_Income","amount_disbursed","CASA_balance","TD_balance","OD_balance","age","Has_loan_overdue"]].corr()["Has_loan_overdue"].sort_values(ascending=False))
+# print("\nMean label by loan_type:")
+# print(df.groupby("loan_type")["Has_loan_overdue"].mean().sort_values(ascending=False).round(3))
+# print("\nMean label by Employment_type:")
+# print(df.groupby("Employment_type")["Has_loan_overdue"].mean().round(3))
+# print("\nMean label by sex:")
+# print(df.groupby("sex")["Has_loan_overdue"].mean().round(3))
+# print("\nSample rows:")
+# print(df.sample(8, random_state=SEED).to_string(index=False))
